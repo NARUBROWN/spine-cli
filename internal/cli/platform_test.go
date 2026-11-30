@@ -17,7 +17,7 @@ func TestNewSkipInstallIsOfflineAndGuardsMode(t *testing.T) {
 	inTempDir(t)
 	t.Setenv("PATH", t.TempDir())
 	var out, errOut bytes.Buffer
-	args := []string{"new", "inventory", "--module", "example.com/inventory", "--channel", "preview", "--skip-install"}
+	args := []string{"new", "inventory", "--module", "example.com/inventory", "--skip-install"}
 	if code := Run(append(append([]string{}, args...), "--dry-run", "--json"), &out, &errOut); code != 0 {
 		t.Fatalf("offline plan: %d %s", code, errOut.String())
 	}
@@ -91,6 +91,7 @@ func TestPlatformCompositionFormsAndAdapterDiagnostics(t *testing.T) {
 	}
 	for _, scenario := range []struct{ name, expression, options, diagnostic string }{
 		{"platform", "p.New()", "boot.Options{HTTP:&boot.HTTPOptions{}}", ""},
+		{"shutdown-hook", "s.New(p.Option(), s.WithShutdownHook(func(context.Context) error { panic(\"must never run\") }))", "boot.Options{HTTP:&boot.HTTPOptions{}}", ""},
 		{"option", "s.New(p.Option())", "boot.Options{HTTP:&boot.HTTPOptions{}}", ""},
 		{"factory-option", "s.New(s.WithHTTPAdapter(p.NewFactory()))", "boot.Options{HTTP:&boot.HTTPOptions{}}", ""},
 		{"platform-native", "p.New(p.WithEcho(func(*echo.Echo) {}))", "boot.Options{HTTP:&boot.HTTPOptions{}}", ""},
@@ -109,7 +110,7 @@ func TestPlatformCompositionFormsAndAdapterDiagnostics(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			inTempDir(t)
 			var out, errOut bytes.Buffer
-			if code := runNew([]string{"todo", "--module", "example.com/todo", "--channel", "preview", "--skip-install"}, &out, &errOut); code != 0 {
+			if code := runNew([]string{"todo", "--module", "example.com/todo", "--skip-install"}, &out, &errOut); code != 0 {
 				t.Fatal(errOut.String())
 			}
 			if err := os.Chdir("todo"); err != nil {
@@ -117,7 +118,7 @@ func TestPlatformCompositionFormsAndAdapterDiagnostics(t *testing.T) {
 			}
 			path := "internal/application/application.go"
 			source := `package application
-import (s "github.com/NARUBROWN/spine"; p "github.com/NARUBROWN/spine-echo-platform"; "github.com/NARUBROWN/spine/pkg/boot"; "github.com/labstack/echo/v5")
+import ("context"; s "github.com/NARUBROWN/spine"; p "github.com/NARUBROWN/spine-echo-platform"; "github.com/NARUBROWN/spine/pkg/boot"; "github.com/labstack/echo/v5")
 func BuildApplication() (s.App, boot.Options, error) { app := ` + scenario.expression + `; return app, ` + scenario.options + `, nil }
 `
 			writeE2EFile(t, path, source)

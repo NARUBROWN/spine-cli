@@ -57,6 +57,10 @@ type commandEffects struct {
 func currentCommandSchema() commandSchema {
 	jsonOption := optionDefinition{Type: "boolean", Description: "Emit the versioned machine-readable result protocol"}
 	commands := []commandDefinition{
+		{Name: "deploy", Summary: "Build and deploy a Linux ARM64 application to Spine Cloud", Options: map[string]optionDefinition{"app": {Type: "string"}, "api": {Type: "string"}, "request-id": {Type: "string"}}, Effects: commandEffects{WritesFiles: true, Network: true, LongRunning: true}},
+		{Name: "cloud auth login", Summary: "Sign in to Spine Cloud", Effects: commandEffects{WritesFiles: true, Network: true}},
+		{Name: "cloud auth status", Summary: "Check the Spine Cloud session", Effects: commandEffects{WritesFiles: true, Network: true}},
+		{Name: "cloud auth logout", Summary: "Revoke and remove the current Spine Cloud session", Effects: commandEffects{WritesFiles: true, Network: true}},
 		{Name: "build", Summary: "Build the configured application binary", Effects: commandEffects{WritesFiles: true, Network: true}},
 		{Name: "licenses", Summary: "Print third party license notices embedded in the CLI binary", Effects: commandEffects{}},
 		{Name: "capabilities", Summary: "Discover implemented features and explicit limits", Options: map[string]optionDefinition{"json": jsonOption}, Effects: commandEffects{}, SupportsJSON: true},
@@ -65,7 +69,7 @@ func currentCommandSchema() commandSchema {
 		{Name: "context", Summary: "Read a bounded project, doctor, and execution-contract context", Options: map[string]optionDefinition{"json": jsonOption}, Effects: commandEffects{}, SupportsJSON: true},
 		{Name: "contract check", Summary: "Validate the static execution contract", Options: map[string]optionDefinition{"json": jsonOption, "warnings-as-errors": {Type: "boolean"}}, Effects: commandEffects{}, SupportsJSON: true},
 		{Name: "contract diff", Summary: "Compare the current contract with a semantic snapshot", Options: map[string]optionDefinition{"json": jsonOption, "against": {Type: "string"}}, Effects: commandEffects{}, SupportsJSON: true},
-		{Name: "contract export", Summary: "Export an API document from static source or runtime HTTP descriptions", Options: map[string]optionDefinition{"format": {Type: "string", Required: true, Enum: []string{"openapi", "asyncapi"}}, "source": {Type: "string", Enum: []string{"runtime", "static"}, Description: "Defaults to static; runtime OpenAPI executes BuildApplication and Go tooling without a listener; AsyncAPI uses static"}, "output": {Type: "string"}, "force": {Type: "boolean"}}, Effects: commandEffects{WritesFiles: true, Network: true}},
+		{Name: "contract export", Summary: "Export an API document from static source or runtime HTTP descriptions", Options: map[string]optionDefinition{"format": {Type: "string", Required: true, Enum: []string{"openapi", "asyncapi"}}, "source": {Type: "string", Enum: []string{"runtime", "static"}, Description: "Defaults to static; runtime OpenAPI executes BuildApplication and Go tooling without a listener; AsyncAPI uses static"}, "prepare": {Type: "boolean", Description: "With runtime OpenAPI, prepare and close the app to collect Registry routes; constructors and configured external initialization may run"}, "output": {Type: "string"}, "force": {Type: "boolean"}}, Effects: commandEffects{WritesFiles: true, Network: true}},
 		{Name: "contract probe", Summary: "Run isolated partial runtime reconciliation", Options: map[string]optionDefinition{"json": jsonOption}, Effects: commandEffects{WritesFiles: true, Network: true}, SupportsJSON: true},
 		{Name: "contract snapshot", Summary: "Persist the canonical semantic contract", Options: map[string]optionDefinition{"output": {Type: "string"}, "force": {Type: "boolean"}}, Effects: commandEffects{WritesFiles: true}},
 		{Name: "doctor", Summary: "Check local project prerequisites without external connections", Options: map[string]optionDefinition{"json": jsonOption}, Effects: commandEffects{}, SupportsJSON: true},
@@ -94,7 +98,7 @@ func currentCommandSchema() commandSchema {
 			c.Options["depends"] = d
 		}
 		if c.Name == "new" {
-			c.Options["channel"] = optionDefinition{Type: "string", Enum: []string{"preview", "rc", "main"}, Description: "Dependency channel; defaults to main, rc selects published RC or release tags, and main selects published release tags"}
+			c.Options["channel"] = optionDefinition{Type: "string", Enum: []string{"preview", "rc", "main"}, Description: "Dependency channel; defaults to preview, rc selects published RC or release tags, and main selects published release tags"}
 			c.Options["platform"] = optionDefinition{Type: "string", Description: "HTTP provider or none; provider resolves from the selected dependency channel and metadata"}
 			c.Options["event-platform"] = optionDefinition{Type: "string", Repeatable: true, Description: "[name:]provider resolves NARUBROWN/spine-<provider>-platform from the selected channel and spine-platform.json; environment prefix SPINE_<NAME>_"}
 			c.Options["websocket-platform"] = optionDefinition{Type: "string", Description: "WebSocket provider or none; provider requires HTTP and resolves platform metadata"}

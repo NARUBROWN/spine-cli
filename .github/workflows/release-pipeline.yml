@@ -32,9 +32,9 @@ jobs:
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
-      approval_environment: ${{ steps.plan.outputs.approval_environment }}
       tag_only: ${{ steps.plan.outputs.tag_only }}
       reuse_ci: ${{ steps.plan.outputs.reuse_ci }}
+      reuse_common: ${{ steps.plan.outputs.reuse_common }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,7 +53,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_SOURCE: ${{ inputs.source }}
           RELEASE_OVERRIDE_REASON: ${{ inputs.observation_override_reason }}
-        run: python3 scripts/release/release.py plan
+        run: go run ./scripts/release/publication plan
       - uses: actions/upload-artifact@v4
         with:
           name: release-plan
@@ -68,7 +68,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
-      channel: ${{ needs.plan.outputs.approval_environment == 'release-hotfix-preview' && 'rc' || inputs.channel }}
+      channel: ${{ inputs.channel }}
+      reuse_common: ${{ needs.plan.outputs.reuse_common == 'true' }}
   public-before-tag:
     needs: plan
     if: needs.plan.outputs.tag_only == 'false'
@@ -89,7 +90,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    environment: ${{ needs.plan.outputs.approval_environment }}
+    environment: ${{ format('release-{0}', inputs.channel) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,9 +113,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_EVIDENCE_TOKEN: ${{ secrets.RELEASE_EVIDENCE_TOKEN }}
           VERIFIED_SHA: ${{ needs.plan.outputs.reuse_ci == 'true' && needs.plan.outputs.sha || needs.ci.outputs.verified_sha }}
-        run: python3 scripts/release/release.py tag
+        run: go run ./scripts/release/publication tag
       - name: Notify Discord of the new tag
-        uses: NARUBROWN/spine/.github/actions/discord-tag@b55c182f4d0722fca5aaf3b963bca20cf0dcc4d4
+        uses: ./.github/actions/discord-tag
         continue-on-error: true
         timeout-minutes: 1
         with:
@@ -124,6 +125,7 @@ jobs:
           webhook_release: ${{ secrets.DISCORD_WEBHOOK_RELEASE }}
   public-after-tag:
     needs: [plan, tag]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag.result == 'success' }}
     uses: ./.github/workflows/release-public-check.yml
     with:
       source_sha: ${{ needs.plan.outputs.sha }}
@@ -131,11 +133,15 @@ jobs:
       artifact: public-after-tag
   finish:
     needs: [plan, tag, public-after-tag]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
     steps:
+      - name: Require successful published tag installation
+        if: needs.public-after-tag.result != 'success'
+        run: exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -147,11 +153,15 @@ jobs:
         with:
           pattern: public-after-tag-*
           path: public-reports
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
       - name: Record verified tag and publish Production release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_EVIDENCE_TOKEN: ${{ secrets.RELEASE_EVIDENCE_TOKEN }}
-        run: python3 scripts/release/release.py finish
+        run: go run ./scripts/release/publication finish
       - uses: actions/upload-artifact@v4
         with:
           name: release-manifest-${{ needs.plan.outputs.version }}

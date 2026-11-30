@@ -16,15 +16,15 @@ RC 발행 검증은 `.github/release-policy.json`의 `rc_cohort`에 기록된 �
 
 Preview와 RC는 `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N`, 정식은 `vX.Y.Z` 태그를 사용합니다. 일반 설치의 `@latest`는 정식 버전을 우선합니다. [Go 버전 선택](https://go.dev/ref/mod#version-queries)
 
-새 프로젝트는 기본 `main` 채널에서 공개 정식 버전을 선택합니다. `preview` 채널을 선택하면 `platform-contracts-preview` 레시피로 각 Spine 모듈의 `@preview`를 조회합니다. 발행 계획은 조회 조건과 해석된 고정 버전을 manifest에 함께 기록합니다. 검증 중 브랜치가 이동해 계획과 생성 결과가 달라지면 발행을 중단하고 새 계획으로 다시 검증합니다.
+Preview 기본 생성은 `platform-contracts-preview` 레시피로 각 Spine 모듈의 `@preview`를 조회합니다. 발행 계획은 조회 조건과 해석된 고정 버전을 manifest에 함께 기록합니다. 검증 중 브랜치가 이동해 계획과 생성 결과가 달라지면 발행을 중단하고 새 계획으로 다시 검증합니다.
 
 CLI Preview 발행 전에 코어 후보를 발행하고 Echo, net/http, Gorilla WebSocket, Kafka, RabbitMQ, NATS와 playground validator의 공개 태그를 확인합니다. 플랫폼을 변경할 필요가 없다면 기존에 발행된 태그를 그대로 사용합니다. CLI는 태그와 소스 커밋, 실제 `@preview` 조회로 선택한 버전을 발행 계획에 각각 기록하고, 발행 검증 기록이 남아 있으면 출처와 체크섬도 확인합니다. 오래된 플랫폼의 검증 기록이 만료됐거나 없더라도 새로운 조합 검사를 통과하면 다시 발행할 필요가 없습니다. 코어 후보는 발행 검증 기록이 필요합니다.
 
-태그의 검증 기록은 해당 태그의 출처를 나타냅니다. 브랜치가 더 진행된 플랫폼은 계획의 `selected_version`에 해석한 pseudo-version을 별도로 고정하고 생성 결과와 비교합니다. 기존 발행 기록은 새 코어와의 호환성을 보증하지 않습니다. CLI의 태그 생성 전후 공개 설치 검사는 계획에 기록된 새 코어와 플랫폼을 함께 사용해 Echo와 net/http 앱을 생성하고 빌드와 테스트를 수행합니다. 이 검사는 세 운영체제에서 실행하며 실제 브로커 송수신을 보증하지 않습니다. 구성 결과가 계획과 다르거나 검증이 실패하면 발행을 중단합니다.
+태그의 검증 기록은 해당 태그의 출처를 나타냅니다. 태그 이후 기존 README만 수정한 커밋을 허용합니다. 코어와 Echo 플랫폼은 기존 `scripts/release/release.py`, `scripts/release/verify_public.py` 수정도 허용합니다. 테스트 파일은 코어의 `scripts/release/test_release.py`와 Echo 플랫폼의 `test/release/test_release.py`를 허용합니다. 브랜치가 더 진행된 플랫폼은 계획의 `selected_version`에 해석한 pseudo-version을 별도로 고정하고 생성 결과와 비교합니다. 기존 발행 기록은 새 코어와의 호환성을 보증하지 않습니다. CLI의 태그 생성 전후 공개 설치 검사는 계획에 기록된 새 코어와 플랫폼을 함께 사용해 Echo와 net/http 앱을 생성하고 빌드와 테스트를 수행합니다. 이 검사는 세 운영체제에서 실행하며 실제 브로커 송수신을 보증하지 않습니다. 구성 결과가 계획과 다르거나 검증이 실패하면 발행을 중단합니다.
 
 CLI 저장소의 `RELEASE_EVIDENCE_TOKEN` secret에는 코어와 7개 플랫폼 저장소의 Actions 읽기 권한이 있는 자격 증명이 필요합니다. 이 값은 선행 저장소의 검증 artifact 조회에만 사용합니다. CLI 태그 생성은 기존 워크플로 토큰과 승인 환경을 사용합니다. secret이 없거나 읽기 권한이 부족하면 발행을 중단합니다.
 
-전체 Preview 발행은 `scripts/release/release_train.py --plan 계획.json`으로 먼저 확인합니다. JSON 객체에 코어, 위 7개 플랫폼과 CLI의 전체 모듈 경로를 키로 넣고, 각각 `version`과 `source_sha`를 지정합니다. 새로 발행할 후보는 Preview 브랜치에 미리 병합하고, 변경이 없는 플랫폼은 기존 태그와 그 태그의 커밋을 지정합니다. 실행 전 후보 번호, 진행 중인 발행과 기존 검증 기록을 확인합니다. 확인한 계획에 `--execute`를 추가하면 코어, 필요한 플랫폼, CLI 순서로 발행하고 앞 단계의 성공을 기다립니다. 이미 검증된 태그는 재발행하지 않습니다. 기존 승인 환경은 그대로 적용되므로 승인이 필요한 단계는 지정 리뷰어가 처리해야 합니다. GitHub CLI에는 각 저장소의 Actions 실행 권한이 필요합니다.
+전체 Preview 발행은 `go run ./scripts/release/train --plan 계획.json`으로 먼저 확인합니다. JSON 객체에 코어, 위 7개 플랫폼과 CLI의 전체 모듈 경로를 키로 넣고, 각각 `version`과 `source_sha`를 지정합니다. 새로 발행할 후보는 Preview 브랜치에 미리 병합하고, 변경이 없는 플랫폼은 기존 태그와 그 태그의 커밋을 지정합니다. 실행 전 후보 번호, 진행 중인 발행과 기존 검증 기록을 확인합니다. 확인한 계획에 `--execute`를 추가하면 코어, 필요한 플랫폼, CLI 순서로 발행하고 앞 단계의 성공을 기다립니다. 이미 검증된 태그는 재발행하지 않습니다. 기존 승인 환경은 그대로 적용되므로 승인이 필요한 단계는 지정 리뷰어가 처리해야 합니다. GitHub CLI에는 각 저장소의 Actions 실행 권한이 필요합니다.
 
 CLI는 태그 생성 전에 선행 발행 기록을 다시 확인하고, 태그 생성 후 기록이 달라지면 최종 manifest를 만들지 않습니다. 순차 실행은 다른 작업자의 동시 발행을 잠그지 않습니다. CLI의 발행 후 검증이 끝날 때까지 별도의 코어와 플랫폼 Preview 발행을 시작하지 마세요.
 
@@ -40,7 +40,7 @@ CLI는 태그 생성 전에 선행 발행 기록을 다시 확인하고, 태그 
 
 ```sh
 GITHUB_REPOSITORY=NARUBROWN/spine-cli \
-  python3 scripts/release/configure_branches.py --apply --bootstrap-sha <MAIN_FULL_SHA>
+  go run ./scripts/release/branches --apply --bootstrap-sha <MAIN_FULL_SHA>
 ```
 
 이 명령은 `main`에 제어기 파일이 있는지 확인하고 같은 커밋에서 `preview`, `rc`를 만듭니다. 기존 채널 브랜치가 다른 커밋을 가리키면 중단합니다. 브랜치 강제 이동이나 기존 main 보호 제거는 수행하지 않습니다. 채널별 PR과 필수 상태 규칙, 태그 변경과 삭제 방지, 승인 환경을 구성하고 기본 브랜치를 `preview`로 바꿉니다.
@@ -48,8 +48,8 @@ GITHUB_REPOSITORY=NARUBROWN/spine-cli \
 기존 환경에 다른 브랜치 규칙이 있거나 기존 main 보호가 있으면 별도 검토가 필요합니다. API 오류 중간에 일부 설정이 반영될 수 있으므로 결과를 확인한 뒤 같은 소스에서 재실행합니다. 기존 규칙을 자동 삭제하지 않습니다. 설정을 다시 적용할 때는 `--bootstrap-sha`를 생략합니다.
 
 ```sh
-GITHUB_REPOSITORY=NARUBROWN/spine-cli python3 scripts/release/configure_branches.py
-GITHUB_REPOSITORY=NARUBROWN/spine-cli python3 scripts/release/release.py check-environment
+GITHUB_REPOSITORY=NARUBROWN/spine-cli go run ./scripts/release/branches
+GITHUB_REPOSITORY=NARUBROWN/spine-cli go run ./scripts/release/publication check-environment
 ```
 
 두 명령은 읽기 전용입니다. 첫 명령은 브랜치, 태그와 승인 설정을 검사합니다. PR 방향 검사는 기본 브랜치가 `preview`로 바뀐 뒤 작업 → preview, preview → rc, rc → main만 허용합니다. rc와 main 승격은 merge commit을 사용합니다.
@@ -74,7 +74,7 @@ GITHUB_REPOSITORY=NARUBROWN/spine-cli python3 scripts/release/release.py check-e
 | 생성 앱 | 두 layout과 HTTP, WS, 복합 플랫폼, worker 조합의 생성, 버전, 계약, verify, update |
 | 실제 HTTP 종료 | 두 layout의 run과 dev에서 4초 요청 완료와 리스너 해제 |
 
-브로커와 최소 Go 환경이 없어 필수 E2E가 skip되면 `check_tests.py`가 검증 실패로 처리합니다. Windows는 전체 Unix 신호 회귀와 같은 범위를 제공하지 않습니다. 공개 설치 검사의 Windows 앱 종료는 강제 종료 fallback과 리스너 해제만 확인합니다.
+브로커와 최소 Go 환경이 없어 필수 E2E가 skip되면 Go 회귀 검증기가 검증 실패로 처리합니다. Windows는 전체 Unix 신호 회귀와 같은 범위를 제공하지 않습니다. 공개 설치 검사의 Windows 앱 종료는 강제 종료 fallback과 리스너 해제만 확인합니다.
 
 ## Preview 발행
 
@@ -89,21 +89,13 @@ GITHUB_REPOSITORY=NARUBROWN/spine-cli python3 scripts/release/release.py check-e
 5. 세 OS에서 그 태그를 공개 설치하고 동일한 생성 검사를 실행합니다.
 6. 모두 성공하면 `release-manifest-<태그>` Actions artifact에 `release-manifest.json`을 저장합니다. Preview의 GitHub Release는 만들지 않습니다.
 
-### 핫픽스 Preview
-
-`hotfix_preview_branch`를 설정한 버전은 `release/vX.Y.Z-hotfix-preview`에서 `Publish Preview`를 실행합니다. `release-hotfix-preview` 승인 환경에 지정 리뷰어를 두고 이 브랜치만 허용합니다. 관리자 우회는 끕니다.
-
-핫픽스 Preview는 `rc_cohort`에 지정한 코어와 플랫폼 태그로 생성 앱을 검사합니다. `--channel rc`가 공개 RC 또는 더 높은 정식 버전을 선택하므로 각 모듈에 실제로 선택되는 태그를 지정합니다. RC로 올릴 때는 이 Preview의 매니페스트와 동일한 소스 트리를 사용합니다.
-
 GitHub 토큰이 만든 태그의 push 이벤트에 의존하지 않습니다. 태그 전후 검사는 재사용 워크플로를 직접 호출합니다. 발행 검증 작업 하나가 실패하면 뒤 단계는 실행하지 않습니다. Discord 알림 실패는 경고로 처리해 발행 검증을 계속합니다.
 
 ## RC와 Production 승격
 
 Preview 관찰을 마치면 검증한 후보를 `preview → rc` PR로 병합합니다. 후보가 merge commit의 두 번째 부모이며 소스 트리가 같은지 검사합니다. rc 브랜치에서 `Publish RC`를 실행하고 출처 Preview 태그와 새 RC 버전을 지정합니다. 같은 버전 계열의 공개 태그, 성공한 발행 워크플로와 Actions manifest가 필요합니다. RC도 태그와 Actions 검증 기록만 남깁니다.
 
-RC 관찰을 마치면 같은 방식으로 `rc → main` PR을 병합합니다. main에서 `Publish Stable`을 실행하고 출처 RC 태그를 지정합니다. 정식 버전은 RC에서 결정합니다.
-
-Preview에서 전체 CI와 생성 앱을 검증합니다. RC 및 정식은 직전 후보의 소스 트리와 검증한 조합이 일치하면 전체 CI 결과를 재사용합니다. 각 승격에서 초안 검토와 환경 승인을 거치고, Linux, macOS와 Windows에서 새 태그로 두 CLI 진입점을 설치해 실제 버전을 확인합니다. 정식 설치 검증까지 성공하면 GitHub Release를 만들고 manifest를 첨부합니다.
+RC 관찰을 마치면 같은 방식으로 `rc → main` PR을 병합합니다. main에서 `Publish Stable`을 실행하고 출처 RC 태그를 지정합니다. 정식 버전은 RC에서 결정합니다. 각 단계에서 전체 검사, 세 OS의 공개 설치, 초안 검토와 환경 승인을 반복합니다. Production의 태그 설치 검증까지 성공하면 정식 GitHub Release를 만들고 manifest를 첨부합니다.
 
 승격 검사는 출처 태그의 Actions artifact가 하나인지 확인하고 artifact ID로 내려받아 SHA-256을 검증합니다. 저장소, 버전, 브랜치, 소스 SHA와 트리, 실행 ID와 재실행 번호, 레시피, 세 OS의 검증 결과가 일치해야 합니다. 발행 워크플로 전체가 성공해야 승격할 수 있습니다. 출처 artifact의 ID와 해시도 승인 계획에 고정합니다.
 

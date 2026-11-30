@@ -80,7 +80,7 @@ func TestGeneratedDynamicPlatformE2E(t *testing.T) {
 		for _, platform := range []string{"echo", "none"} {
 			t.Run(layout+"/"+platform, func(t *testing.T) {
 				workspace := t.TempDir()
-				applyAssemblyPlan(t, binary, workspace, "new", "sample", "--module", "example.com/sample", "--channel", "preview", "--layout", layout, "--platform", platform, "--event-platform", "events:"+eventProvider, "--validator", validatorProvider)
+				applyAssemblyPlan(t, binary, workspace, "new", "sample", "--module", "example.com/sample", "--layout", layout, "--platform", platform, "--event-platform", "events:"+eventProvider, "--validator", validatorProvider)
 				project := filepath.Join(workspace, "sample")
 				contract := runE2E(binary, project, nil, "contract", "check", "--warnings-as-errors", "--json")
 				assertE2ESuccess(t, contract, "unregistered event and validator static contract")
@@ -90,7 +90,7 @@ func TestGeneratedDynamicPlatformE2E(t *testing.T) {
 					}
 				}
 				before, _ := os.ReadFile(filepath.Join(project, "internal/application/application.go"))
-				addGeneratedTest(t, project, "dynamic_runtime_test.go", fixture)
+				addGeneratedTest(t, project, "dynamic_runtime_test.go", brokerPublishFixture(t, project, fixture))
 				generatedGo(t, project, "mod", "tidy")
 				output := generatedGo(t, project, "test", "-race", "-v", "./...", "-count=1", "-timeout=2m")
 				if strings.Contains(output, "--- SKIP") {

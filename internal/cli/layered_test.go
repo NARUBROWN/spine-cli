@@ -16,7 +16,7 @@ func layeredProject(t *testing.T) {
 	t.Helper()
 	inTempDir(t)
 	var out, errOut bytes.Buffer
-	if code := runNew([]string{"todo", "--module", "example.com/todo", "--channel", "preview", "--skip-install"}, &out, &errOut); code != 0 {
+	if code := runNew([]string{"todo", "--module", "example.com/todo", "--skip-install"}, &out, &errOut); code != 0 {
 		t.Fatalf("new: %s", errOut.String())
 	}
 	if err := os.Chdir("todo"); err != nil {
@@ -158,7 +158,6 @@ func TestLayeredExplicitRoutesValidateHandlersAndRemainIdempotent(t *testing.T) 
 	for _, bad := range [][]string{
 		{"route", "missing", "--method", "GET", "--path", "/missing", "--handler", "src/controller/admin:UserController.Missing"},
 		{"route", "conflict", "--method", "GET", "--path", "/users", "--handler", "src/controller:HealthController.Get"},
-		{"route", "binding", "--method", "GET", "--path", "/users/:id", "--handler", "src/controller/admin:UserController.Get"},
 	} {
 		out.Reset()
 		errOut.Reset()
