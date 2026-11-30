@@ -23,7 +23,6 @@ import (
 const releaseTagPattern = `^(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-(preview|rc)\.([1-9][0-9]*))?$`
 
 var releaseTag = regexp.MustCompile(releaseTagPattern)
-var rcPin = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$`)
 
 type planningRepo interface {
 	evidenceRepo
@@ -238,11 +237,12 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 		"workflow_run_id": os.Getenv("GITHUB_RUN_ID"), "workflow_run_attempt": attempt, "repository": repository, "required_public_os": p["required_public_os"]}
 	if cohort := object(p, "rc_cohort"); channel == "rc" && len(cohort) > 0 {
 		if len(cohort) != len(modules) {
-			return nil, errors.New("RC 조합에는 코어와 일곱 플랫폼의 정확한 RC 태그가 필요합니다")
+			return nil, errors.New("RC 조합에는 코어와 일곱 플랫폼의 태그가 필요합니다")
 		}
 		for _, module := range modules {
-			if !rcPin.MatchString(field(cohort, module)) {
-				return nil, errors.New("RC 조합에는 코어와 일곱 플랫폼의 정확한 RC 태그가 필요합니다")
+			tag := releaseTag.FindStringSubmatch(field(cohort, module))
+			if tag == nil || tag[2] == "preview" {
+				return nil, fmt.Errorf("RC 조합의 %s에 정식 또는 RC 태그를 정확히 지정해야 합니다", module)
 			}
 		}
 		plan["rc_cohort"] = cohort

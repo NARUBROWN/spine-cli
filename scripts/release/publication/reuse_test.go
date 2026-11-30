@@ -243,8 +243,9 @@ func TestPromotionReuse(t *testing.T) {
 					}
 					cohort := doc{}
 					for _, module := range modules {
-						cohort[module] = "v1.0.0-rc.1"
+						cohort[module] = "v1.0.0"
 					}
+					cohort[core] = "v1.0.1-rc.1"
 					cohortPolicy := maps.Clone(p)
 					cohortPolicy["rc_cohort"] = cohort
 					policyJSON, err := json.Marshal(cohortPolicy)
