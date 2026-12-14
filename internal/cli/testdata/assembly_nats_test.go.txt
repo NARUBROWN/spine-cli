@@ -19,6 +19,7 @@ import (
  "github.com/NARUBROWN/spine/pkg/event/publish"
  "github.com/NARUBROWN/spine/pkg/httpx"
  "github.com/NARUBROWN/spine/pkg/input"
+ "github.com/NARUBROWN/spine/pkg/api"
  "github.com/nats-io/nats.go"
  "github.com/nats-io/nats.go/jetstream"
 )
@@ -30,14 +31,19 @@ type natsDTO struct {
 type natsEvent struct { natsDTO; topic string }
 func(e natsEvent) Name() string {return e.topic}
 func(e natsEvent) OccurredAt() time.Time {return time.Now()}
-type natsController struct{handled atomic.Int32}
-func(c *natsController) Emit(ctx context.Context,body input.Body[natsDTO]) httpx.Response[string] {
- publish.Event(ctx,natsEvent{natsDTO:*body,topic:"order.created"})
- return httpx.Response[string]{Body:"accepted"}
+type natsController struct{publisher publish.Publisher;handled atomic.Int32}
+func(c *natsController) RegisterRoutes(r *api.Registry) {
+
+ r.POST("/orders",func(ctx context.Context,input input.Body[natsDTO])(httpx.Response[string],error){
+  if err:=c.publisher.Event(ctx,"order.created",publish.Fields{"email":input.Email,"age":input.Age});err!=nil{return httpx.Response[string]{},err}
+  return httpx.Response[string]{Body:"accepted"},nil
+ })
+
 }
-func(c *natsController) Handle(ctx context.Context,input natsDTO) {
+func(c *natsController) Handle(ctx context.Context,input natsDTO) error {
  c.handled.Add(1)
- publish.Event(ctx,natsEvent{natsDTO:input,topic:"order.completed"})
+ if err:=c.publisher.Event(ctx,"order.completed",publish.Fields{"email":input.Email,"age":input.Age});err!=nil{return err}
+ return nil
 }
 
 func TestGeneratedNATSRuntime(t *testing.T) {
@@ -49,6 +55,7 @@ func TestGeneratedNATSRuntime(t *testing.T) {
  stream:=fmt.Sprintf("SPINE_CLI_%d",time.Now().UnixNano())
  if _,err:=js.CreateStream(ctx,jetstream.StreamConfig{Name:stream,Subjects:[]string{stream+".>"}});err!=nil{t.Fatal(err)}
  defer js.DeleteStream(context.Background(),stream)
+ t.Setenv("SPINE_EVENTS_PUBLISH_DESTINATIONS","order.created,order.completed")
  t.Setenv("SPINE_EVENTS_URLS",address)
  t.Setenv("SPINE_EVENTS_STREAM",stream)
  t.Setenv("SPINE_EVENTS_CONSUMER_PREFIX","worker")
@@ -62,14 +69,13 @@ func TestGeneratedNATSRuntime(t *testing.T) {
  publisher,err:=factory.NewPublisher(ctx);if err!=nil{t.Fatal(err)};defer publisher.Close(context.Background())
  app,options,err:=BuildApplication();if err!=nil{t.Fatal(err)}
  controller:=&natsController{}
- app.Constructor(func()*natsController{return controller})
+ app.Constructor(func(publisher publish.Publisher)*natsController{controller.publisher=publisher;return controller})
  if err:=app.Consumers().Register("order.created",(*natsController).Handle);err!=nil{t.Fatal(err)}
  endpoint:=""
  if options.HTTP!=nil {
   listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
   options.Address=listener.Addr().String();listener.Close()
   endpoint="http://"+options.Address
-  app.Route("POST","/orders",(*natsController).Emit)
  }
  options.EnableGracefulShutdown=true;options.ShutdownTimeout=3*time.Second
  runCtx,stop:=context.WithCancel(ctx)

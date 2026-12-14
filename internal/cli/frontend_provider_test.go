@@ -23,7 +23,7 @@ func TestNewWizardPromptsInProviderOrderAndSupportsCustomFrontendRoot(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.DependencyChannel != "main" || options.Platform != "echo" || len(options.Events) != 0 || options.WebSocketPlatform != "none" || options.Validator != "none" || options.Frontend != "react" || options.FrontendRoot != "web" {
+	if options.DependencyChannel != "preview" || options.Platform != "echo" || len(options.Events) != 0 || options.WebSocketPlatform != "none" || options.Validator != "none" || options.Frontend != "react" || options.FrontendRoot != "web" {
 		t.Fatalf("unexpected wizard selections: %#v", options)
 	}
 	positions := []int{
@@ -266,7 +266,7 @@ func BuildApplication() { _ = echoplatform.Option() }
 func TestGeneratedFrontendFallbackSupportsStreamingResponseWriters(t *testing.T) {
 	for _, kind := range []string{"echo", "nethttp"} {
 		t.Run(kind, func(t *testing.T) {
-			source, err := frontendOverlaySource(kind, "application", "frontend", "/api")
+			source, err := frontendOverlaySource(kind, "application", "frontend", "/api", false)
 			if err != nil {
 				t.Fatal(err)
 			}

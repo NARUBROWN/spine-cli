@@ -7,9 +7,12 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +29,7 @@ const (
 )
 
 type applicationContract struct {
+	httpInstances    map[httpTypeUse]types.Type
 	SchemaVersion    string                    `json:"schema_version"`
 	AnalysisMode     string                    `json:"analysis_mode"`
 	Complete         bool                      `json:"analysis_complete"`
@@ -47,14 +51,15 @@ type applicationContract struct {
 }
 
 type contractRegistration struct {
-	Role         string `json:"role,omitempty"`
-	Output       string `json:"output,omitempty"`
-	object       bool
-	typedTarget  string
-	Target       string   `json:"target"`
-	Scope        string   `json:"scope,omitempty"`
-	Dependencies []string `json:"dependencies,omitempty"`
-	Source       string   `json:"source"`
+	Role          string `json:"role,omitempty"`
+	Output        string `json:"output,omitempty"`
+	object        bool
+	typedTarget   string
+	typedResolved bool
+	Target        string   `json:"target"`
+	Scope         string   `json:"scope,omitempty"`
+	Dependencies  []string `json:"dependencies,omitempty"`
+	Source        string   `json:"source"`
 }
 
 type httpRegistration struct {
@@ -74,12 +79,13 @@ type httpRegistration struct {
 }
 
 type namedRegistration struct {
-	schemaSource string
-	Name         string             `json:"name"`
-	Handler      string             `json:"handler"`
-	Parameters   []handlerParameter `json:"parameters,omitempty"`
-	Returns      []string           `json:"returns,omitempty"`
-	Source       string             `json:"source"`
+	controllerCallback bool
+	schemaSource       string
+	Name               string             `json:"name"`
+	Handler            string             `json:"handler"`
+	Parameters         []handlerParameter `json:"parameters,omitempty"`
+	Returns            []string           `json:"returns,omitempty"`
+	Source             string             `json:"source"`
 }
 
 type handlerInputField struct {
@@ -129,12 +135,16 @@ type contractDiagnostic struct {
 }
 
 type contractInspector struct {
-	contract           *applicationContract
-	module             string
-	seen               map[string]bool
-	qualified          bool
-	sources            layoutSources
-	controllerHandlers map[string]staticHandlerSignature
+	contract             *applicationContract
+	module               string
+	seen                 map[string]bool
+	qualified            bool
+	sources              layoutSources
+	controllerHandlers   map[string]staticHandlerSignature
+	controllerTypes      map[string]httpTypeDeclaration
+	controllerMethods    map[string]*types.Signature
+	controllerInstances  map[httpTypeUse]types.Type
+	registrationPackages map[string]*types.Package
 }
 
 func inspectApplication() (applicationContract, error) {
@@ -166,11 +176,12 @@ func inspectApplication() (applicationContract, error) {
 		inspector.addDuplicateDiagnostics()
 		inspector.inspectHTTPAdapter(config, file, fset, function, index)
 	}
-	inspector.resolveConstructorDependencies()
 	priorRoutes := len(inspector.contract.HTTP)
+	priorWebSockets := len(inspector.contract.WebSockets)
 	inspector.inspectControllerRoutes()
+	inspector.resolveConstructorDependencies()
 	inspector.resolveHandlerSignatures()
-	if len(inspector.contract.HTTP) > priorRoutes {
+	if len(inspector.contract.HTTP) > priorRoutes || len(inspector.contract.WebSockets) > priorWebSockets {
 		diagnostics := inspector.contract.Diagnostics[:0]
 		for _, diagnostic := range inspector.contract.Diagnostics {
 			switch diagnostic.Code {
@@ -181,6 +192,15 @@ func inspectApplication() (applicationContract, error) {
 		}
 		inspector.contract.Diagnostics = diagnostics
 		inspector.addDuplicateDiagnostics()
+	}
+
+	if len(inspector.contract.WebSockets) > priorWebSockets {
+		if !slices.Contains(inspector.contract.HTTPAdapter.RequiredCapabilities, "websocket-upgrade") {
+			inspector.contract.HTTPAdapter.RequiredCapabilities = append(inspector.contract.HTTPAdapter.RequiredCapabilities, "websocket-upgrade")
+		}
+		if inspector.contract.WebSocketAdapter.Provider == "" {
+			inspector.controllerDiagnostic("WEBSOCKET_ADAPTER_MISSING", "WebSocket callbacks require an explicit WebSocket platform", "")
+		}
 	}
 	inspector.sort()
 	inspector.contract.Complete = !contractHasErrors(*inspector.contract)
@@ -618,6 +638,9 @@ func (i *contractInspector) resolveHandlerSignatures() {
 	}
 
 	bindings := newHTTPBindingCatalog(i.module, handlerSources, selectedModuleVersion(i.contract.HTTPAdapter.SelectedModules, spineImportPath))
+	bindings.inspectSelectedCore(i.contract.HTTPAdapter.SelectedModules)
+	i.configureHTTPBindings(bindings)
+	i.contract.httpInstances = bindings.instances
 	for index := range i.contract.HTTP {
 		route := &i.contract.HTTP[index]
 		matches := signatures[route.Handler]
@@ -654,7 +677,8 @@ func (i *contractInspector) resolveHandlerSignatures() {
 			}
 			i.contract.Diagnostics = append(i.contract.Diagnostics, diagnostics...)
 			route.Returns = matches[0].returns
-			i.contract.Diagnostics = append(i.contract.Diagnostics, bindings.returns(matches[0].httpSource, matches[0].httpResults, route.Handler)...)
+			_, registryCallback := i.controllerHandlers[route.Handler]
+			i.contract.Diagnostics = append(i.contract.Diagnostics, bindings.returns(matches[0].httpSource, matches[0].httpResults, route.Handler, registryCallback)...)
 			if err := validateHTTPPathBindings(route.Parameters, route.Path); err != nil {
 				i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "HTTP_PATH_BINDING_MISMATCH", Message: fmt.Sprintf("route %s %s: %v", route.Method, route.Path, err), Source: route.Source})
 			}
@@ -669,7 +693,19 @@ func (i *contractInspector) resolveHandlerSignatures() {
 		matches := signatures[registration.Handler]
 		if len(matches) == 1 {
 			registration.schemaSource = matches[0].schemaSource
-			registration.Parameters = bindMessageParameters(matches[0].parameters, "consumer")
+			registration.Parameters = bindings.bindMessageParameters(matches[0], "consumer")
+			if modulesExportSpineType(i.contract.HTTPAdapter.SelectedModules, "EventCtx") {
+				for _, parameter := range registration.Parameters {
+					expression, err := parser.ParseExpr(parameter.Type)
+					if err != nil {
+						continue
+					}
+					key := bindings.messageTypeKey(matches[0].httpSource, expression, map[string]bool{})
+					if key == "context:Context" || key == spineImportPath+"/pkg/spine:Ctx" || key == spineImportPath+"/pkg/spine:WebSocketCtx" {
+						i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "CONSUMER_PARAMETER_UNSUPPORTED", Message: "Event consumers require spine.EventCtx; HTTP, WebSocket and standard contexts are unsupported.", Source: matches[0].source})
+					}
+				}
+			}
 			registration.Returns = matches[0].returns
 			if matches[0].unimplemented {
 				i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "CONSUMER_HANDLER_NOT_IMPLEMENTED", Message: fmt.Sprintf("consumer %q still uses the generated fail-closed handler", registration.Name), Source: matches[0].source})
@@ -683,9 +719,18 @@ func (i *contractInspector) resolveHandlerSignatures() {
 	for index := range i.contract.WebSockets {
 		registration := &i.contract.WebSockets[index]
 		matches := signatures[registration.Handler]
+		if coreHasStaticWebSocketContract(i.contract.HTTPAdapter.SelectedModules) && !validWebSocketPath(registration.Name) {
+			i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{
+				Severity: "error", Code: "WEBSOCKET_PATH_INVALID", Source: registration.Source,
+				Message: fmt.Sprintf("WebSocket path %q must be an absolute static path.", registration.Name),
+			})
+		}
 		if len(matches) == 1 {
+			if coreHasStaticWebSocketContract(i.contract.HTTPAdapter.SelectedModules) {
+				i.checkWebSocketSignature(registration, matches[0], bindings)
+			}
 			registration.schemaSource = matches[0].schemaSource
-			registration.Parameters = bindMessageParameters(matches[0].parameters, "websocket")
+			registration.Parameters = bindings.bindMessageParameters(matches[0], "websocket")
 			registration.Returns = matches[0].returns
 			if matches[0].unimplemented {
 				i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "WEBSOCKET_HANDLER_NOT_IMPLEMENTED", Message: fmt.Sprintf("WebSocket %q still uses the generated fail-closed handler", registration.Name), Source: matches[0].source})
@@ -694,6 +739,57 @@ func (i *contractInspector) resolveHandlerSignatures() {
 			i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "WEBSOCKET_HANDLER_SIGNATURE_UNRESOLVED", Message: "could not resolve handler signature " + registration.Handler + " from project source", Source: registration.Source})
 		} else {
 			i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: "WEBSOCKET_HANDLER_SIGNATURE_AMBIGUOUS", Message: "multiple methods match " + registration.Handler, Source: registration.Source})
+		}
+	}
+}
+
+func validWebSocketPath(path string) bool {
+	parsed, err := url.ParseRequestURI(path)
+	return err == nil && strings.HasPrefix(path, "/") && parsed.Path == path &&
+		parsed.RawQuery == "" && !strings.ContainsAny(path, ":*{}") && !strings.Contains(path, "//")
+}
+
+func coreHasStaticWebSocketContract(modules []selectedModule) bool {
+	version := selectedModuleVersion(modules, spineImportPath)
+	return semver.IsValid(version) && semver.Compare(version, "v0.7.5-preview.1") >= 0
+}
+
+func (i *contractInspector) checkWebSocketSignature(registration *namedRegistration, signature staticHandlerSignature, bindings *httpBindingCatalog) {
+	add := func(code, message string) {
+		i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{
+			Severity: "error", Code: code, Message: message, Source: signature.source,
+		})
+	}
+	unsupportedReturn := func() {
+		add("WEBSOCKET_RETURN_UNSUPPORTED", fmt.Sprintf("WebSocket handler %s must return only error values.", registration.Handler))
+	}
+	if method := i.controllerMethods[registration.Handler]; method != nil {
+		for index := 0; index < method.Params().Len(); index++ {
+			n, ok := types.Unalias(method.Params().At(index).Type()).(*types.Named)
+			if ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == spineImportPath+"/pkg/spine" && (n.Obj().Name() == "Ctx" || n.Obj().Name() == "EventCtx") {
+				add("WEBSOCKET_PARAMETER_UNSUPPORTED", "WebSocket handlers receive context.Context or spine.WebSocketCtx; HTTP and event contexts are unsupported.")
+			}
+		}
+		errorType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+		for index := 0; index < method.Results().Len(); index++ {
+			if !types.Implements(method.Results().At(index).Type(), errorType) {
+				unsupportedReturn()
+				break
+			}
+		}
+	} else if signature.httpResults != nil {
+		for _, result := range signature.httpResults.List {
+			if bindings.returnShape(signature.httpSource, result.Type, 0, map[string]bool{}).kind != "error" {
+				unsupportedReturn()
+				break
+			}
+		}
+	}
+	if signature.httpFields != nil {
+		for _, field := range signature.httpFields.List {
+			if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+				add("WEBSOCKET_PARAMETER_UNSUPPORTED", fmt.Sprintf("WebSocket handler %s must use a fixed parameter list.", registration.Handler))
+			}
 		}
 	}
 }
@@ -768,15 +864,35 @@ func fieldTypes(fset *token.FileSet, fields *ast.FieldList) []string {
 	return result
 }
 
-func bindMessageParameters(parameters []handlerParameter, transport string) []handlerParameter {
-	result := append([]handlerParameter(nil), parameters...)
+// messageTypeKey resolves imports and aliases using the selected Go types, with
+// a source-only fallback for projects whose dependencies are not fully available.
+func (catalog *httpBindingCatalog) messageTypeKey(source *layoutSource, expression ast.Expr, seen map[string]bool) string {
+	if named := catalog.instantiatedHTTPType(source, expression); named != nil && named.Obj().Pkg() != nil {
+		return named.Obj().Pkg().Path() + ":" + named.Obj().Name()
+	}
+	key := canonicalType(source, expression, catalog.module)
+	if declaration, ok := catalog.types[key]; ok && declaration.spec.Assign.IsValid() && !seen[key] {
+		seen[key] = true
+		return catalog.messageTypeKey(declaration.source, declaration.spec.Type, seen)
+	}
+	return key
+}
+
+func (catalog *httpBindingCatalog) bindMessageParameters(signature staticHandlerSignature, transport string) []handlerParameter {
+	result := append([]handlerParameter(nil), signature.parameters...)
 	payloadAssigned := false
 	for index := range result {
 		parameter := &result[index]
+		expression, err := parser.ParseExpr(parameter.Type)
+		key := ""
+		if err == nil {
+			key = catalog.messageTypeKey(signature.httpSource, expression, map[string]bool{})
+		}
+		spineContext := key == spineImportPath+"/pkg/spine:Ctx" || transport == "consumer" && key == spineImportPath+"/pkg/spine:EventCtx" || transport == "websocket" && key == spineImportPath+"/pkg/spine:WebSocketCtx"
 		switch {
-		case parameter.Type == "context.Context" || strings.HasSuffix(parameter.Type, "ExecutionContext"):
+		case spineContext || key == "context:Context":
 			parameter.Binding = "context"
-		case transport == "websocket" && strings.HasSuffix(parameter.Type, "ConnectionID"):
+		case transport == "websocket" && key == spineImportPath+"/pkg/ws:ConnectionID":
 			parameter.Binding = "connection"
 		case transport == "consumer" && parameter.Type == "string" && !payloadAssigned:
 			parameter.Binding = "event-name"
@@ -803,9 +919,9 @@ func (i *contractInspector) inspectRegistryCall(registry string, call *ast.CallE
 		i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: strings.ToUpper(registry) + "_REGISTRATION_ARGUMENTS_INVALID", Message: registry + " registration requires a name and handler", Source: source})
 		return
 	}
-	name, ok := registrationString(call.Args[0], imports)
+	name, ok := registrationStringWithConstants(call.Args[0], imports, i.registrationConstant)
 	if !ok {
-		i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: strings.ToUpper(registry) + "_REGISTRATION_DYNAMIC", Message: "static inspection cannot resolve this registration name; only string literals, concatenation, and direct os.Getenv calls are supported", Source: source})
+		i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: strings.ToUpper(registry) + "_REGISTRATION_DYNAMIC", Message: "static inspection cannot resolve this registration name; use a string literal, an imported string constant, concatenation, or a direct os.Getenv call", Source: source})
 	}
 	registration := namedRegistration{Name: name, Handler: i.registrationExpression(call.Args[1], file, fset), Source: source}
 	if registry == "consumer" {
@@ -818,19 +934,28 @@ func (i *contractInspector) inspectRegistryCall(registry string, call *ast.CallE
 // registrationString은 코드를 실행하지 않고 문자열과 명시적인 환경변수 입력만 해석합니다.
 // 지역 변수와 임의 함수 호출은 현재 값이 같아 보이더라도 추측하지 않습니다.
 func registrationString(expression ast.Expr, imports map[string]string) (string, bool) {
+	return registrationStringWithConstants(expression, imports, nil)
+}
+
+func registrationStringWithConstants(expression ast.Expr, imports map[string]string, resolve func(string, string) (string, bool)) (string, bool) {
 	if value, ok := stringLiteral(expression); ok {
 		return value, true
 	}
 	switch value := expression.(type) {
 	case *ast.ParenExpr:
-		return registrationString(value.X, imports)
+		return registrationStringWithConstants(value.X, imports, resolve)
 	case *ast.BinaryExpr:
 		if value.Op != token.ADD {
 			return "", false
 		}
-		left, leftOK := registrationString(value.X, imports)
-		right, rightOK := registrationString(value.Y, imports)
+		left, leftOK := registrationStringWithConstants(value.X, imports, resolve)
+		right, rightOK := registrationStringWithConstants(value.Y, imports, resolve)
 		return left + right, leftOK && rightOK
+	case *ast.SelectorExpr:
+		alias, ok := value.X.(*ast.Ident)
+		if resolve != nil && ok && alias.Obj == nil && ast.IsExported(value.Sel.Name) && imports[alias.Name] != "" {
+			return resolve(imports[alias.Name], value.Sel.Name)
+		}
 	case *ast.CallExpr:
 		selector, ok := value.Fun.(*ast.SelectorExpr)
 		if !ok || selector.Sel.Name != "Getenv" || len(value.Args) != 1 {

@@ -84,6 +84,27 @@ func (i *contractInspector) inspectControllerRoutes() {
 	}
 	all := map[string]*packages.Package{}
 	packages.Visit(loaded, func(pkg *packages.Package) bool { all[pkg.PkgPath] = pkg; return true }, nil)
+	i.controllerTypes = map[string]httpTypeDeclaration{}
+	i.controllerMethods = map[string]*types.Signature{}
+	i.controllerInstances = map[httpTypeUse]types.Type{}
+	for _, pkg := range all {
+		if pkg.Types == nil || len(pkg.Errors) != 0 || pkg.PkgPath == i.module || strings.HasPrefix(pkg.PkgPath, i.module+"/") {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			source := &layoutSource{Path: pkg.Fset.Position(file.Pos()).Filename, File: file, Fset: pkg.Fset, ImportPath: pkg.PkgPath}
+			for _, declaration := range file.Decls {
+				group, ok := declaration.(*ast.GenDecl)
+				if !ok || group.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range group.Specs {
+					typeSpec := spec.(*ast.TypeSpec)
+					i.controllerTypes[pkg.PkgPath+":"+typeSpec.Name.Name] = httpTypeDeclaration{source: source, spec: typeSpec}
+				}
+			}
+		}
+	}
 	apiPackage := all[spineImportPath+"/pkg/api"]
 	if apiPackage == nil || apiPackage.Types == nil {
 		if !importedAPI && !hasComponents {
@@ -107,6 +128,17 @@ func (i *contractInspector) inspectControllerRoutes() {
 		if !strings.HasPrefix(pkg.PkgPath, i.module) {
 			continue
 		}
+		if pkg.TypesInfo != nil {
+			for expression, value := range pkg.TypesInfo.Types {
+				if !value.IsType() {
+					continue
+				}
+				if _, ok := types.Unalias(value.Type).(*types.Named); ok {
+					use := httpTypeUseAt(pkg.Fset, expression)
+					i.controllerInstances[use] = value.Type
+				}
+			}
+		}
 		for _, problem := range pkg.Errors {
 			i.controllerDiagnostic("CONTROLLER_TYPECHECK_UNRESOLVED", problem.Msg, problem.Pos)
 		}
@@ -125,6 +157,9 @@ func (i *contractInspector) inspectControllerRoutes() {
 				object, ok := pkg.TypesInfo.Defs[function.Name].(*types.Func)
 				if ok {
 					scan.functions[object] = controllerFunction{pkg, source, function}
+					if signature, ok := object.Type().(*types.Signature); ok && signature.Recv() != nil {
+						i.controllerMethods[object.FullName()] = signature
+					}
 				}
 			}
 		}
@@ -148,11 +183,14 @@ func (i *contractInspector) inspectControllerRoutes() {
 		}
 		outputs[index] = output
 		signatures[index] = signature
-		if provider.object || provider.Role != "" {
+		provider.typedResolved = true
+		if i.qualified || provider.object || provider.Role != "" {
 			provider.Dependencies = []string{}
 			for n := 0; n < signature.Params().Len(); n++ {
 				provider.Dependencies = append(provider.Dependencies, componentTypeName(signature.Params().At(n).Type()))
 			}
+		}
+		if provider.object || provider.Role != "" {
 			provider.Output = componentTypeName(output)
 			required := types.Type(nil)
 			switch provider.Role {
@@ -205,15 +243,17 @@ func (i *contractInspector) inspectControllerRoutes() {
 		}
 		scan.walk(method, types.TypeString(output, func(p *types.Package) string { return p.Path() }), nil, nil)
 	}
-	validateTypedComponentGraph(i, outputs, signatures)
+	validateTypedComponentGraph(i, outputs, signatures, applicationPublisherType(all))
 }
 
 func (i *contractInspector) controllerDiagnostic(code, message, source string) {
 	hint := "Use statically resolved Registry calls and typed callbacks; inspect installed project dependencies. User code is never executed to infer routes."
-	if strings.HasPrefix(code, "COMPONENT_") {
-		hint = "Implement Constructor(dependencies...) *Self, satisfy the selected role contract and register unique dependencies. User code is never executed for inspection."
+	if code == "EVENT_PUBLISHER_RESERVED" {
+		hint = "Remove the publisher constructor and register platforms with WithEventAdapter. The app provides publish.Publisher even when publishing is disabled."
+	} else if strings.HasPrefix(code, "COMPONENT_") {
+		hint = "Implement Constructor(dependencies...) *Self or (*Self, error), satisfy the selected role contract and register unique dependencies. User code is never executed for inspection."
 	} else if strings.HasPrefix(code, "CONSTRUCTOR_") {
-		hint = "Register a statically resolved constructor function with one return value. User code is never executed for inspection."
+		hint = "Register a statically resolved constructor function returning a value or a value and error. User code is never executed for inspection."
 	}
 	i.contract.Diagnostics = append(i.contract.Diagnostics, contractDiagnostic{Severity: "error", Code: code, Message: message, Source: source, Hint: hint})
 }
@@ -422,7 +462,7 @@ func (s *controllerRouteInspector) walk(object *types.Func, owner string, forwar
 						return false
 					}
 					switch method {
-					case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+					case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS":
 					default:
 						s.inspector.controllerDiagnostic("CONTROLLER_GROUP_CALL_UNRESOLVED", "Unsupported group call: "+method, source)
 						return false
@@ -444,7 +484,7 @@ func (s *controllerRouteInspector) walk(object *types.Func, owner string, forwar
 				return false
 			}
 			switch method {
-			case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+			case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS":
 			default:
 				s.inspector.controllerDiagnostic("CONTROLLER_REGISTRY_CALL_UNRESOLVED", "Unsupported Registry call: "+method, source)
 				return false
@@ -557,8 +597,21 @@ func (s *controllerRouteInspector) route(function controllerFunction, call *ast.
 		}
 	}
 	if signature, ok := function.pkg.TypesInfo.TypeOf(call.Args[handlerIndex]).(*types.Signature); ok {
-		if err := checkControllerInputs(signature); err != nil {
-			s.inspector.controllerDiagnostic("HTTP_INPUT_CONTRACT_INVALID", err.Error(), source)
+		coreVersion := selectedModuleVersion(s.inspector.contract.HTTPAdapter.SelectedModules, spineImportPath)
+		if err := checkRouteCallbackInputs(method, signature, coreVersion); err != nil {
+			code := "HTTP_INPUT_CONTRACT_INVALID"
+			if method == "WS" {
+				code = "WEBSOCKET_PARAMETER_UNSUPPORTED"
+			}
+			s.inspector.controllerDiagnostic(code, err.Error(), source)
+			return
+		}
+		if err := checkRouteCallbackReturns(method, signature, coreVersion); err != nil {
+			code := "HTTP_RETURN_UNSUPPORTED"
+			if method == "WS" {
+				code = "WEBSOCKET_RETURN_UNSUPPORTED"
+			}
+			s.inspector.controllerDiagnostic(code, err.Error(), source)
 			return
 		}
 	}
@@ -606,6 +659,14 @@ func (s *controllerRouteInspector) route(function controllerFunction, call *ast.
 		s.inspector.controllerHandlers = map[string]staticHandlerSignature{}
 	}
 	s.inspector.controllerHandlers[key] = staticHandlerSignature{httpSource: callbackSource, httpFields: fields, httpResults: results, schemaSource: callbackSource.Path, returns: fieldTypes(callbackSource.Fset, results), source: source}
+
+	if method == "WS" {
+		signature := s.inspector.controllerHandlers[key]
+		signature.parameters = layeredHandlerParameters(callbackSource.File, callbackSource.Fset, fields)
+		s.inspector.controllerHandlers[key] = signature
+		s.inspector.contract.WebSockets = append(s.inspector.contract.WebSockets, namedRegistration{Name: path, Handler: key, Source: source, controllerCallback: true})
+		return
+	}
 	fake := &ast.CallExpr{Args: []ast.Expr{&ast.BasicLit{Kind: token.STRING, Value: fmt.Sprintf("%q", method)}, &ast.BasicLit{Kind: token.STRING, Value: fmt.Sprintf("%q", path)}, call.Args[handlerIndex]}}
 	s.inspector.inspectHTTPCall(fake, function.pkg.Fset, source)
 	r := &s.inspector.contract.HTTP[len(s.inspector.contract.HTTP)-1]

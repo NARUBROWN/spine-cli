@@ -198,6 +198,7 @@ func loadProjectConfig() (projectConfig, error) {
 		return projectConfig{}, fmt.Errorf("spine.toml: module is required")
 	}
 	if config.Recipe == currentAssemblyRecipe && config.DependencyChannel == "" {
+		// Projects created before dependency_channel used the preview recipe.
 		config.DependencyChannel = "preview"
 	}
 	if config.DependencyChannel != "" && config.Recipe != currentAssemblyRecipe {

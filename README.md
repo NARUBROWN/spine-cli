@@ -1,17 +1,23 @@
+English | [Korean](README.ko.md)
+
 # Spine CLI
 
-[Spine](https://github.com/NARUBROWN/spine) 앱을 생성하고, 실행 계약을 검사하고, API 명세를 내보내는 Go CLI입니다. 설치한 실행 파일은 `spine`입니다.
+A Go CLI for creating [Spine](https://github.com/NARUBROWN/spine) applications, checking execution contracts, and exporting API specifications. The installed executable is `spine`.
 
-채널별 소스는 [Preview](https://github.com/NARUBROWN/spine-cli/tree/preview), [RC](https://github.com/NARUBROWN/spine-cli/tree/rc), [Stable](https://github.com/NARUBROWN/spine-cli/tree/main)에서 확인하세요.
+**Preview channel** | [Published tag `v0.4.4-preview.4`](https://github.com/NARUBROWN/spine-cli/tree/v0.4.4-preview.4)
 
-## 빠른 시작
+Use this channel to try features under development and check compatibility.
 
-Go 1.25.5 이상이 필요합니다. `--validator playground`를 선택한 앱에는 Go 1.26.0 이상이 필요합니다.
+Other channels: [RC](https://github.com/NARUBROWN/spine-cli/tree/rc) | [Stable](https://github.com/NARUBROWN/spine-cli/tree/main).
+
+## Quick start
+
+Requires Go 1.25.5 or later. Applications using `--validator playground` or `--platform fasthttp` require Go 1.26.0 or later.
 
 ```sh
-go install github.com/NARUBROWN/spine-cli/cmd/spine@latest
+go install github.com/NARUBROWN/spine-cli/cmd/spine@v0.4.4-preview.5
 spine version
-spine new todo-api --module github.com/acme/todo-api --channel main --no-interactive
+spine new todo-api --module github.com/acme/todo-api --channel preview --no-interactive
 cd todo-api
 spine dev
 ```
@@ -20,25 +26,58 @@ spine dev
 curl http://localhost:8080/health
 ```
 
-`/health`에서 HTTP 200과 `{"status":"ok"}`가 반환됩니다. `--channel main`은 정식 의존성을 선택합니다. 선택된 버전은 생성된 `go.mod`에서 확인하세요.
+`/health` returns HTTP 200 and `{"status":"ok"}`. `--channel preview` resolves development branches for the core and platforms. Check the generated `go.mod` for the versions actually selected.
 
-## 자주 쓰는 명령
+## Common commands
 
-| 명령 | 하는 일 |
+Generate an HTTP v3 project with fasthttp:
+
+```sh
+spine new fast-api --module github.com/acme/fast-api --platform fasthttp --channel preview --no-interactive
+```
+
+The project wizard also lists `fasthttp`. The generator reads the HTTP contract and minimum Go version from `spine-platform.json` and pins the resolved preview versions in `go.mod`. WebSocket upgrades and frontend static serving are unavailable with this platform.
+
+| Command | Purpose |
 | --- | --- |
-| `spine new` | Spine 프로젝트 생성 |
-| `spine dev` | 개발 서버 실행과 변경 감지 |
-| `spine g resource` | 리소스에 필요한 구성 요소 생성 |
-| `spine contract check` | 앱에 등록된 실행 계약 검사 |
-| `spine verify` | 정적 계약, 서식, `go vet`, 테스트 검사 |
-| `spine update` | 프로젝트의 Spine과 플랫폼 의존성 갱신 |
+| `spine new` | Create a Spine project |
+| `spine dev` | Run the development server and watch for changes |
+| `spine g resource` | Generate resource components |
+| `spine contract check` | Check the application's registered execution contracts |
+| `spine verify` | Check static contracts, formatting, `go vet`, and tests |
+| `spine update` | Update the project's Spine and platform dependencies |
 
-기존 파일을 수정하는 생성 작업은 `--dry-run --json`으로 변경을 확인하고, 검토한 `base_hash`를 `--if-match`로 전달하세요. CLI 자체는 위의 `go install` 명령으로 갱신합니다.
+For generation commands that modify existing files, review changes with `--dry-run --json`, then pass the reviewed `base_hash` with `--if-match`. Update the CLI itself with the `go install` command above.
 
-## 더 보기
+## Spine Cloud preview
 
-- [플랫폼 연결](PLATFORMS.md)
-- [버전별 마이그레이션](migration/)
-- [자동화를 위한 명령 계약](llms.txt)
-- [릴리스 운영](release/README.md)
-- [MIT 라이선스](LICENSE)
+Sign in with `spine cloud auth login`, then run `spine deploy` in a project containing `spine.toml`. See `spine cloud auth --help` and `spine deploy --help` for supported options.
+
+When an Echo or net/http application has a frontend configured, `spine deploy` builds it and embeds its static assets in a Linux ARM64 executable. Install the frontend's npm dependencies before deployment. The executable, including static assets, must not exceed 32 MiB.
+
+## Root environment variables in React
+
+React CSR integration passes variables from the root `.env` next to `spine.toml` into the frontend build. You do not need a variable prefix or a copy of `.env` in the frontend directory.
+
+```dotenv
+# Project root .env
+API_URL=/api
+APP_NAME=Spine
+```
+
+```ts
+const apiURL = import.meta.env.API_URL
+```
+
+An existing process environment variable with the same name takes precedence. Values are strings; missing variables are `undefined`. Values in `.env` are included in the frontend bundle and are public in the browser.
+
+`spine dev` watches the root `.env` for creation, modification, and deletion, then rebuilds the frontend. Refresh the page to read the new values. `spine run`, `spine build`, and `spine deploy` use build-time values, so rebuild after changing deployment values. Only the root `.env` is read; frontend `.env` and mode-specific `.env.*` files are not read. The application manages server-side `.env` loading.
+
+## Further reading
+
+- [Context contracts](docs/message-context-contracts.md)
+- [Platform integration](PLATFORMS.md)
+- [Version migration guides](migration/)
+- [Command contracts for automation](llms.txt)
+- [Release operations](release/README.md)
+- [MIT license](LICENSE)
