@@ -53,6 +53,14 @@ func validatePolicy(p doc) error {
 			return errors.New("Preview 레시피 외에는 고정 모듈 버전을 지정해야 합니다")
 		}
 	}
+	if p["channel_defaults"] == true {
+		if field(recipe, "id") != "platform-contracts-preview" || pins[core] != "preview" || pins[core+"-echo-platform"] != "preview" {
+			return errors.New("채널별 기본값에는 코어와 Echo의 Preview 레시피가 필요합니다")
+		}
+		if _, _, err := channelComponents(p, "stable", nil); err != nil {
+			return err
+		}
+	}
 	if field(p, "notes_path") != "release/notes/"+next+".md" {
 		return errors.New("대상 버전의 릴리스 초안 경로가 필요합니다")
 	}

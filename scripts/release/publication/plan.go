@@ -118,11 +118,15 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 	if base != field(p, "next_version") || actual != channel {
 		return nil, errors.New("대상 버전, 채널이 정책의 next_version과 일치하지 않습니다")
 	}
+	composition, cohort, err := channelComponents(p, channel, resolve)
+	if err != nil {
+		return nil, err
+	}
 	if channel == "stable" {
-		for _, pin := range object(object(p, "recipe"), "modules") {
+		for _, pin := range object(object(composition, "recipe"), "modules") {
 			version, _ := pin.(string)
 			if version == "preview" || strings.Contains(version, "-") {
-				return nil, errors.New("정식 CLI의 새 기본 레시피에는 정식 모듈만 사용할 수 있습니다. 레시피 변경 후 새 Preview가 필요합니다")
+				return nil, errors.New("정식 CLI의 기본 레시피에는 정식 모듈만 사용할 수 있습니다")
 			}
 		}
 	}
@@ -170,10 +174,6 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 	if workflowSHA := os.Getenv("GITHUB_SHA"); workflowSHA != "" && workflowSHA != target {
 		return nil, errors.New("workflow 실행 뒤 채널 HEAD가 바뀌었습니다")
 	}
-	composition, err := components(p)
-	if err != nil {
-		return nil, err
-	}
 	prior, upstream := "", ""
 	var pr, proof any
 	if channel == "preview" {
@@ -201,7 +201,11 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 		if err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(manifest["components"], composition) {
+		expected, err := sourceComponents(p, predecessor, manifest)
+		if err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(manifest["components"], expected) {
 			return nil, errors.New("후보 검증 뒤 호환 버전 조합이 바뀌었습니다. 새 Preview가 필요합니다")
 		}
 		if err := observe(artifact.CreatedAt, hours(p, predecessor+"_hours"), now, reason); err != nil {
@@ -235,7 +239,9 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 		"branch": branch, "source_tree": commit.Tree.SHA, "upstream_source_sha": upstream, "promotion_pr": pr, "components": composition, "source_evidence": proof,
 		"observation_override_reason": reason, "planned_at": formatPlanTime(now),
 		"workflow_run_id": os.Getenv("GITHUB_RUN_ID"), "workflow_run_attempt": attempt, "repository": repository, "required_public_os": p["required_public_os"]}
-	if cohort := object(p, "rc_cohort"); channel == "rc" && len(cohort) > 0 {
+	if len(cohort) > 0 {
+		plan["dependency_cohort"] = cohort
+	} else if cohort := object(p, "rc_cohort"); channel == "rc" && len(cohort) > 0 {
 		if len(cohort) != len(modules) {
 			return nil, errors.New("RC 조합에는 코어와 일곱 플랫폼의 태그가 필요합니다")
 		}
@@ -248,7 +254,7 @@ func planRelease(repo planningRepo, repository string, p doc, channel, version, 
 		plan["rc_cohort"] = cohort
 	}
 	recipe := object(composition, "recipe")
-	if proof != nil && plan["rc_cohort"] == nil && len(object(recipe, "queries")) == 0 {
+	if proof != nil && len(cohort) == 0 && plan["rc_cohort"] == nil && len(object(recipe, "queries")) == 0 {
 		plan["public_validation_scope"] = "tag-install"
 	}
 	if channel == "preview" && field(object(p, "recipe"), "id") == "platform-contracts-preview" {
@@ -386,7 +392,7 @@ func publish(repo planningRepo, repository string, p, plan doc, directory string
 	if err != nil {
 		return err
 	}
-	for _, key := range []string{"source_sha", "source_tree", "branch", "promotion_pr", "source_evidence", "channel", "version", "components", "notes_sha256", "required_public_os", "upstream_evidence", "rc_cohort", "public_validation_scope"} {
+	for _, key := range []string{"source_sha", "source_tree", "branch", "promotion_pr", "source_evidence", "channel", "version", "components", "notes_sha256", "required_public_os", "upstream_evidence", "dependency_cohort", "rc_cohort", "public_validation_scope"} {
 		if !reflect.DeepEqual(fresh[key], plan[key]) {
 			return errors.New("승인한 계획이 바뀌었습니다. 새 실행이 필요합니다")
 		}
