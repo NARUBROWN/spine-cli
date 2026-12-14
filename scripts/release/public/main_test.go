@@ -110,8 +110,13 @@ func TestExpectedDependenciesUseSelectedPreviewCommit(t *testing.T) {
 
 func TestFullPublicReportPreservesCompositionMatrix(t *testing.T) {
 	const version = "v0.4.5-rc.1"
-	for _, full := range []bool{false, true} {
+	for _, scenario := range []string{"default", "full", "promotion"} {
+		full := scenario == "full"
 		p := plan{Version: version, SHA: strings.Repeat("a", 40), Components: json.RawMessage(`{"recipe":{"id":"fixed"}}`)}
+		if scenario == "promotion" {
+			p.Cohort = map[string]string{"github.com/NARUBROWN/spine": "v0.7.6-rc.1"}
+			p.Components = json.RawMessage(`{"recipe":{"id":"fixed","dependency_channel":"rc"}}`)
+		}
 		if full {
 			p.Upstream = map[string]json.RawMessage{"github.com/NARUBROWN/spine": json.RawMessage(`{"version":"v0.7.5-preview.1"}`)}
 			p.RC = map[string]string{"github.com/NARUBROWN/spine": "v0.7.5-rc.1"}
@@ -153,6 +158,11 @@ func TestFullPublicReportPreservesCompositionMatrix(t *testing.T) {
 			"checks": []string{"public installation and build provenance", "two layouts and default HTTP composition", "default recipe and selected public modules",
 				"dry-run/if-match and source-preserving update", "static contracts and generated tests", "HTTP health and listener release"},
 		}
+		if scenario == "promotion" {
+			wantCalls = []string{"legacy:", "legacy:echo", "legacy:nethttp", "layered-v1:", "layered-v1:echo", "layered-v1:nethttp"}
+			want["dependency_cohort"] = p.Cohort
+			want["combination_checks"] = []string{"echo-full", "nethttp-full"}
+		}
 		if full {
 			wantCalls = []string{"legacy:", "legacy:echo", "legacy:nethttp", "layered-v1:", "layered-v1:echo", "layered-v1:nethttp",
 				"rc-legacy:echo", "rc-legacy:nethttp", "rc-layered-v1:echo", "rc-layered-v1:nethttp"}
@@ -162,6 +172,26 @@ func TestFullPublicReportPreservesCompositionMatrix(t *testing.T) {
 		}
 		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(calls, wantCalls) {
 			t.Fatalf("full=%t: report %v, checks %v, error %v", full, got, calls, err)
+		}
+	}
+}
+
+func TestPromotedModulesRequireExactVersions(t *testing.T) {
+	const core = "github.com/NARUBROWN/spine"
+	const echo = core + "-echo-platform"
+	rec := recipe{Channel: "main", Modules: map[string]string{core: "v0.7.6", echo: "v0.2.1", "github.com/labstack/echo/v5": "v5.4.4"}}
+	p := plan{Cohort: map[string]string{core: "v0.7.6", echo: "v0.2.1", core + "-kafka-platform": "v0.2.0"}}
+	required := map[string]string{core: "v0.7.6", echo: "v0.2.1"}
+	if _, err := expectedDependencies(required, rec, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := expectedDependencies(required, rec, p, "echo"); err == nil {
+		t.Fatal("missing platform accepted")
+	}
+	for _, v := range []string{"v0.7.5", "v0.7.6-rc.1", "v0.7.7"} {
+		required[core] = v
+		if _, err := expectedDependencies(required, rec, p, ""); err == nil {
+			t.Fatal(v)
 		}
 	}
 }

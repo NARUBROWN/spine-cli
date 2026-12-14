@@ -29,6 +29,7 @@ func TestStablePlanRequiresVerifiedRCAndApproval(t *testing.T) {
 		name, lastVersion, failure string
 		age, days, interval        int
 	}{
+		{"channel promotion", "v0.4.2", "", 25, 2, 24},
 		{"valid default interval", "v0.4.2", "", 25, 2, 24},
 		{"valid longer interval", "v0.4.2", "", 25, 8, 168},
 		{"early RC", "v0.4.2", "관찰 기간 부족", 23, 8, 168},
@@ -43,7 +44,17 @@ func TestStablePlanRequiresVerifiedRCAndApproval(t *testing.T) {
 				"required_public_os": oses, "reviewer_login": "owner", "notes_path": notes,
 				"rc_hours": json.Number("24"), "stable_interval_hours": json.Number(fmt.Sprint(tc.interval)),
 				"recipe": doc{"id": "fixed", "modules": doc{core: "v0.7.5"}}}
-			recipe, err := components(p)
+			if tc.name == "channel promotion" {
+				cohort := doc{}
+				for _, path := range modules {
+					cohort[path] = "v0.2.1"
+				}
+				cohort[core] = "v0.7.6-rc.1"
+				p["rc_cohort"] = cohort
+				p["channel_defaults"] = true
+				p["recipe"] = doc{"id": "platform-contracts-preview", "modules": doc{core: "preview", core + "-echo-platform": "preview"}}
+			}
+			recipe, cohort, err := channelComponents(p, "rc", func(string, string) (string, error) { return "v0.7.5", nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -60,6 +71,13 @@ func TestStablePlanRequiresVerifiedRCAndApproval(t *testing.T) {
 			candidatePlan := doc{"schema_version": "spine-cli.release-manifest/v1", "repository": repository,
 				"version": prior, "channel": "rc", "branch": "rc", "source_sha": source, "source_tree": "tree", "components": recipe,
 				"workflow_run_id": "10", "workflow_run_attempt": "2", "required_public_os": oses}
+			if len(cohort) > 0 {
+				candidatePlan["dependency_cohort"] = cohort
+				for _, row := range rows {
+					row["dependency_cohort"] = cohort
+					row["combination_checks"] = []any{"echo-full", "nethttp-full"}
+				}
+			}
 			finished, err := finish(candidatePlan, rows, "2", func(string) (string, error) { return source, nil }, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -109,6 +127,12 @@ func TestStablePlanRequiresVerifiedRCAndApproval(t *testing.T) {
 				}
 			} else if err != nil || plan["source_sha"] != target || plan["source_tag"] != prior {
 				t.Fatalf("plan %v, error %v", plan, err)
+			}
+			if tc.name == "channel promotion" {
+				targetRecipe := object(object(plan, "components"), "recipe")
+				if plan["public_validation_scope"] != nil || field(object(plan, "dependency_cohort"), core) != "v0.7.6" || field(targetRecipe, "dependency_channel") != "main" || field(object(targetRecipe, "modules"), core) != "v0.7.6" {
+					t.Fatal(plan)
+				}
 			}
 			if tc.name == "valid default interval" {
 				root := t.TempDir()

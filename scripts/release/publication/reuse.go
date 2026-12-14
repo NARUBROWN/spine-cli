@@ -28,6 +28,10 @@ func fetch(repo evidenceRepo, path string, out any) error {
 }
 
 func components(policy doc) (doc, error) {
+	return resolveComponents(policy, resolve)
+}
+
+func resolveComponents(policy doc, lookup func(string, string) (string, error)) (doc, error) {
 	raw, err := json.Marshal(policy["recipe"])
 	if err != nil {
 		return nil, err
@@ -42,7 +46,7 @@ func components(policy doc) (doc, error) {
 		if version != "preview" {
 			continue
 		}
-		selected, err := resolve(module, "preview")
+		selected, err := lookup(module, "preview")
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +56,11 @@ func components(policy doc) (doc, error) {
 	if len(queries) > 0 {
 		recipe["queries"] = queries
 	}
-	raw, err = json.Marshal(recipe)
+	return hashRecipe(recipe)
+}
+
+func hashRecipe(recipe doc) (doc, error) {
+	raw, err := json.Marshal(recipe)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +244,7 @@ func promotionCandidate(repo evidenceRepo, repository string, policy doc, event,
 		if err != nil {
 			return "", 0, err
 		}
-		current, err := components(policy)
+		current, err := sourceComponents(policy, upstream, manifest)
 		if err != nil {
 			return "", 0, err
 		}

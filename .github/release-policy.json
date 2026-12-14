@@ -7,6 +7,7 @@
   "approval_environment": "release-stable",
   "reviewer_login": "NARUBROWN",
   "notes_path": "release/notes/v0.4.6.md",
+  "channel_defaults": true,
   "recipe": {
     "id": "platform-contracts-preview",
     "modules": {

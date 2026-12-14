@@ -103,6 +103,7 @@ func Validate(all []Document, plan Document, query string) error {
 		}
 		for _, check := range []struct{ evidence, checks, message string }{
 			{"upstream_evidence", "combination_checks", "공개 설치 결과에 코어와 플랫폼의 조합 검증이 없습니다"},
+			{"dependency_cohort", "combination_checks", "공개 설치 결과에 승격 대상 모듈 조합 검증이 없습니다"},
 			{"rc_cohort", "rc_combination_checks", "RC 공개 설치 결과에 전체 RC 조합 검증이 없습니다"},
 		} {
 			if plan[check.evidence] == nil {
