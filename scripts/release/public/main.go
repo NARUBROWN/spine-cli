@@ -29,7 +29,9 @@ var entrypoints = []string{"spine", "spine-cli"}
 var matrixOptions = []string{"--validator", "playground", "--websocket-platform", "gorilla", "--event-platform", "kafka", "--event-platform", "rabbitmq", "--event-platform", "nats"}
 
 type plan struct {
-	SHA        string `json:"source_sha"`
+	Cohort     map[string]string `json:"dependency_cohort"`
+	BeforeTag  bool              `json:"-"`
+	SHA        string            `json:"source_sha"`
 	Version    string
 	Scope      string          `json:"public_validation_scope"`
 	Source     json.RawMessage `json:"source_evidence"`
@@ -39,6 +41,7 @@ type plan struct {
 }
 
 type recipe struct {
+	Channel string `json:"dependency_channel"`
 	ID      string
 	Modules map[string]string
 }
@@ -154,6 +157,20 @@ func requiredModules(items []moduleInfo, direct bool) map[string]string {
 func expectedDependencies(required map[string]string, rec recipe, p plan, provider string) (map[string]string, error) {
 	allowed := make(map[string]string)
 	maps.Copy(allowed, rec.Modules)
+	for path, version := range p.Cohort {
+		if pin, ok := allowed[path]; ok && pin != version {
+			return nil, fmt.Errorf("recipe and cohort disagree for %s", path)
+		}
+		allowed[path] = version
+		if provider != "" && path != alternatePlatform(provider) && required[path] != version {
+			return nil, fmt.Errorf("expected %s@%s", path, version)
+		}
+	}
+	for path, version := range rec.Modules {
+		if provider == "" && p.Cohort[path] != "" && required[path] != version {
+			return nil, fmt.Errorf("expected default dependency %s@%s", path, version)
+		}
+	}
 	for name, raw := range p.Upstream {
 		var component struct {
 			Version  string
@@ -309,6 +326,10 @@ func (r runner) composition(cli, layout, provider string, rc bool, rec recipe, p
 			args = append(args, matrixOptions...)
 		}
 	}
+	// A SHA installation has no release tag. Only that check needs an explicit channel.
+	if p.BeforeTag && rec.Channel != "" {
+		args = append(args, "--channel", rec.Channel)
+	}
 	generated, err := r.envelope(cli, append(args, "--dry-run")...)
 	if err != nil {
 		return err
@@ -320,6 +341,15 @@ func (r runner) composition(cli, layout, provider string, rc bool, rec recipe, p
 		return err
 	}
 	app := filepath.Join(r.work, name)
+	if rec.Channel != "" {
+		actual, err := configValue(app, "dependency_channel")
+		if err != nil {
+			return err
+		}
+		if actual != rec.Channel {
+			return fmt.Errorf("expected default dependency channel %q, got %q", rec.Channel, actual)
+		}
+	}
 	key, value := "recipe", rec.ID
 	if rc {
 		key, value = "dependency_channel", "rc"
@@ -414,6 +444,11 @@ func (r runner) composition(cli, layout, provider string, rc bool, rec recipe, p
 	}
 	if err := assertModules(graph, expected); err != nil || rc {
 		return err
+	}
+	if len(p.Cohort) > 0 {
+		if _, err := r.execute(app, "go", "test", "./..."); err != nil {
+			return err
+		}
 	}
 	binary := filepath.Join(app, "server"+installSuffix())
 	if _, err := r.execute(app, "go", "build", "-o", binary, "."); err != nil {
@@ -550,8 +585,9 @@ func (r runner) verifyWithComposition(p plan, query string, check func(string, s
 		return nil, err
 	}
 	cli := filepath.Join(r.bin, "spine"+installSuffix())
+	p.BeforeTag = query != p.Version
 	providers := []string{""}
-	if p.Upstream != nil {
+	if len(p.Cohort) > 0 || p.Upstream != nil {
 		providers = append(providers, "echo", "nethttp")
 	}
 	for _, layout := range []string{"legacy", "layered-v1"} {
@@ -571,6 +607,10 @@ func (r runner) verifyWithComposition(p plan, query string, check func(string, s
 		}
 		report["rc_cohort"] = p.RC
 		report["rc_combination_checks"] = []string{"echo-full", "nethttp-full"}
+	}
+	if len(p.Cohort) > 0 {
+		report["dependency_cohort"] = p.Cohort
+		report["combination_checks"] = []string{"echo-full", "nethttp-full"}
 	}
 	if p.Upstream != nil {
 		report["upstream_evidence"] = p.Upstream
