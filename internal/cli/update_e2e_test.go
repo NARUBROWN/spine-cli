@@ -76,7 +76,13 @@ func init() { if path := os.Getenv("SPINE_UPDATE_EXEC_MARKER"); path != "" { _ =
 	writeE2EFile(t, filepath.Join(project, "spine.toml"), strings.Replace(string(config), `entrypoint = "."`, `entrypoint = "./cmd/server"`, 1))
 	env := []string{"GOWORK=off", "GOFLAGS= ", "SPINE_UPDATE_EXEC_MARKER=" + marker}
 	before, _ := os.ReadFile(filepath.Join(project, "go.mod"))
-	plan := runE2E(binary, filepath.Dir(project), env, "update", "--root", project, "--dry-run", "--json")
+	// The temporary copy must not inherit VCS metadata from its parent.
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	dryEnv := append(env, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
+	plan := runE2E(binary, filepath.Dir(project), dryEnv, "update", "--root", project, "--dry-run", "--json")
 	assertE2ESuccess(t, plan, "update dry-run from outside project")
 	assertUpdateUnpublished(t, project, before)
 	var envelope struct {
