@@ -148,22 +148,37 @@ type layoutSource struct {
 	ImportPath string
 }
 
+func skipProjectDir(path, name string) error {
+	if strings.HasPrefix(name, ".") || name == "bin" || name == "vendor" || name == "node_modules" || name == "testdata" {
+		return filepath.SkipDir
+	}
+	if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+		return filepath.SkipDir
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// Stat the root so Windows mount points open as directories. WalkDir uses
+// directory entries below the root and does not follow child links.
+func walkProject(root string, visit fs.WalkDirFunc) error {
+	return fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
+		return visit(filepath.Join(root, filepath.FromSlash(name)), entry, err)
+	})
+}
+
 // readLayoutSources는 프로젝트 코드를 실행하지 않고 현재 빌드에 포함된 소스만 읽습니다.
 func readLayoutSources() (layoutSources, string, error) {
 	sources := layoutSources{}
 	digest := sha256.New()
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, walkErr error) error {
+	err := walkProject(".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() {
 			if path != "." {
-				if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "vendor" || entry.Name() == "node_modules" || entry.Name() == "testdata" {
-					return filepath.SkipDir
-				}
-				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
-					return filepath.SkipDir
-				}
+				return skipProjectDir(path, entry.Name())
 			}
 			return nil
 		}

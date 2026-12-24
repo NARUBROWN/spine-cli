@@ -72,7 +72,7 @@ func verifyProjectRecipe(ctx context.Context, staging, entrypoint string, stages
 		return failed(5, "contract", fmt.Errorf("static contract validation failed: %s", diagnostics))
 	}
 	stages[3].Status = "passed"
-	if _, err := platformGo(ctx, staging, false, "build", "-o", filepath.Join(filepath.Dir(staging), "application.bin"), entrypoint); err != nil {
+	if _, err := platformGo(ctx, staging, false, "build", "-buildvcs=false", "-o", filepath.Join(filepath.Dir(staging), "application.bin"), entrypoint); err != nil {
 		return failed(5, "build", err)
 	}
 	stages[4].Status = "passed"

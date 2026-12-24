@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/build"
 	"go/format"
 	"io"
 	"os"
@@ -185,15 +186,26 @@ type verificationStage struct {
 
 func unformattedFiles(root string) ([]string, error) {
 	var files []string
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	root = filepath.Clean(root)
+	err := walkProject(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "bin" || entry.Name() == ".gocache") {
-			return filepath.SkipDir
+		if entry.IsDir() {
+			if path == root {
+				return nil
+			}
+			if strings.HasPrefix(entry.Name(), "_") {
+				return filepath.SkipDir
+			}
+			return skipProjectDir(path, entry.Name())
 		}
-		if entry.IsDir() || filepath.Ext(path) != ".go" {
+		if !entry.Type().IsRegular() || filepath.Ext(path) != ".go" {
 			return nil
+		}
+		match, err := build.Default.MatchFile(filepath.Dir(path), entry.Name())
+		if err != nil || !match {
+			return err
 		}
 		contents, err := os.ReadFile(path)
 		if err != nil {
