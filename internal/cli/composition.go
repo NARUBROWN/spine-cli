@@ -110,12 +110,12 @@ func adapterSelection(expression ast.Expr, imports map[string]string) string {
 	}
 	selection := "missing"
 	for _, argument := range call.Args {
-		if option, ok := importedCall(argument, imports, nethttpPlatformPath, "Option"); ok && len(option.Args) == 0 && !option.Ellipsis.IsValid() {
+		if option, ok := importedCall(argument, imports, nethttpPlatformPath, "Option"); ok && netHTTPOptions(option, imports) {
 			selection = "nethttp"
 			continue
 		}
 		if option, ok := importedCall(argument, imports, spineImportPath, "WithHTTPAdapter"); ok && len(option.Args) == 1 && !option.Ellipsis.IsValid() {
-			if factory, ok := importedCall(option.Args[0], imports, nethttpPlatformPath, "NewFactory"); ok && len(factory.Args) == 0 && !factory.Ellipsis.IsValid() {
+			if factory, ok := importedCall(option.Args[0], imports, nethttpPlatformPath, "NewFactory"); ok && netHTTPOptions(factory, imports) {
 				selection = "nethttp"
 				continue
 			}
@@ -147,6 +147,19 @@ func adapterSelection(expression ast.Expr, imports map[string]string) string {
 		return "unresolved"
 	}
 	return selection
+}
+
+// WithMiddleware wraps the handler without changing the selected adapter.
+func netHTTPOptions(call *ast.CallExpr, imports map[string]string) bool {
+	if call.Ellipsis.IsValid() {
+		return false
+	}
+	for _, argument := range call.Args {
+		if _, ok := importedCall(argument, imports, nethttpPlatformPath, "WithMiddleware"); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func echoFactory(expression ast.Expr, imports map[string]string) bool {
