@@ -11,6 +11,12 @@ import (
 
 // The same policy and source tree travel through all three branches.
 func channelComponents(p doc, channel string, lookup func(string, string) (string, error)) (doc, doc, error) {
+	// Fixed stable recipes must be validated as written. Resolving "preview"
+	// first would make rejection depend on the network and the branch tip.
+	if channel == "stable" && p["channel_defaults"] != true {
+		c, err := hashRecipe(object(p, "recipe"))
+		return c, nil, err
+	}
 	if p["channel_defaults"] != true || channel == "preview" {
 		c, err := components(p)
 		return c, nil, err

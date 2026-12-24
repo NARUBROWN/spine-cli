@@ -99,6 +99,8 @@ func TestPreviewTagRevalidatesPlanAndReports(t *testing.T) {
 		}
 	})
 	t.Run("candidate default recipe", func(t *testing.T) {
+		t.Setenv("GOPROXY", "off")
+		t.Setenv("GOMODCACHE", t.TempDir())
 		pins := maps.Clone(policy)
 		pins["recipe"] = doc{"id": "fixed", "modules": doc{core: "v0.7.5-rc.1"}}
 		data, err := json.Marshal(pins)

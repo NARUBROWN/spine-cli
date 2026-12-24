@@ -6,11 +6,11 @@ import (
  "fmt"
  "io"
  "log"
+ "log/slog"
  "net"
  "net/http"
  "os"
  "strings"
- "sync"
  "sync/atomic"
  "testing"
  "time"
@@ -54,9 +54,27 @@ func (c *brokerController) Handle(ctx context.Context,input brokerDTO) error {
  if err:=c.publisher.Event(ctx,c.output,publish.Fields{"email":input.Email,"age":input.Age});err!=nil{return err}
  return nil
 }
-type brokerLog struct{mu sync.Mutex;data strings.Builder}
-func (l *brokerLog) Write(data []byte)(int,error){l.mu.Lock();defer l.mu.Unlock();return l.data.Write(data)}
-func (l *brokerLog) String()string{l.mu.Lock();defer l.mu.Unlock();return l.data.String()}
+// Observe structured Core events and the legacy log messages bridged by slog.
+type brokerLog struct {
+ topic string
+ started, settlementFailed atomic.Bool
+ rejected atomic.Int32
+}
+func (l *brokerLog) Write(data []byte)(int,error){
+ var record struct{ Msg,Component,Topic string }
+ if err:=json.Unmarshal(data,&record);err!=nil{return 0,err}
+ if record.Component=="event_consumer" && record.Topic==l.topic {
+  switch record.Msg {
+  case "starting event consumer": l.started.Store(true)
+  case "consumer handler execution failed": l.rejected.Add(1)
+  }
+ } else if record.Component=="" && record.Topic=="" {
+  if strings.Contains(record.Msg,"Starting consumer for topic '"+l.topic+"'"){l.started.Store(true)}
+  if strings.Contains(record.Msg,"Handler execution failed ("+l.topic+")"){l.rejected.Add(1)}
+ }
+ if strings.Contains(record.Msg,"ACK failed"){l.settlementFailed.Store(true)}
+ return len(data),nil
+}
 func awaitBroker(t *testing.T,ctx context.Context,name string,condition func()bool){
  t.Helper();for !condition(){select{case <-ctx.Done():t.Fatalf("%s: %v",name,ctx.Err());case <-time.After(30*time.Millisecond):}}
 }
@@ -106,12 +124,15 @@ func TestGeneratedRealBroker(t *testing.T) {
  }
  if err:=app.Validate(options);err!=nil{t.Fatal(err)}
  options.EnableGracefulShutdown=true;options.ShutdownTimeout=10*time.Second
- logs:=&brokerLog{};previous:=log.Writer();log.SetOutput(io.MultiWriter(previous,logs));defer log.SetOutput(previous)
+ logs:=&brokerLog{topic:input}
+ previous,writer,flags:=slog.Default(),log.Writer(),log.Flags()
+ slog.SetDefault(slog.New(slog.NewJSONHandler(io.MultiWriter(writer,logs),nil)))
+ defer func(){slog.SetDefault(previous);log.SetOutput(writer);log.SetFlags(flags)}()
  runCtx,stop:=context.WithCancel(ctx);done:=make(chan error,1);stopped:=false
  go func(){done<-app.RunContext(runCtx,options)}()
  shutdown:=func(){if stopped{return};stop();select{case err:=<-done:stopped=true;if err!=nil{t.Error(err)};case <-time.After(15*time.Second):t.Error("generated app shutdown timed out")}}
  defer shutdown()
- awaitBroker(t,ctx,"consumer readiness",func()bool{return strings.Contains(logs.String(),"Starting consumer for topic '"+input+"'")})
+ awaitBroker(t,ctx,"consumer readiness",func()bool{return logs.started.Load()})
  client:=&http.Client{Timeout:5*time.Second}
  send:=func(body string)int{
   response,err:=client.Post("http://"+address+"/events","application/json",strings.NewReader(body));if err!=nil{t.Fatal(err)};defer response.Body.Close();return response.StatusCode
@@ -146,14 +167,13 @@ func TestGeneratedRealBroker(t *testing.T) {
  }
  if kind=="kafka" {awaitBroker(t,ctx,"successful input ACK offset",func()bool{return offset()==1})}
  if err:=publisher.Publish(ctx,event.Message{EventName:input,Payload:[]byte(`{"email":"external-invalid","age":0}`),OccurredAt:time.Now()});err!=nil{t.Fatal(err)}
- failure:="Handler execution failed ("+input+")"
  count:=1;if kind=="kafka"{count=2}
- awaitBroker(t,ctx,"external DTO rejection and delivery policy",func()bool{return strings.Count(logs.String(),failure)>=count})
+ awaitBroker(t,ctx,"external DTO rejection and delivery policy",func()bool{return int(logs.rejected.Load())>=count})
  shutdown()
  if !stopped{t.Fatal("app did not stop")}
  if controller.handled.Load()!=1{t.Fatalf("invalid external DTO reached handler: %d",controller.handled.Load())}
  if options.HTTP!=nil && controller.sent.Load()!=1{t.Fatalf("invalid HTTP DTO reached handler: %d",controller.sent.Load())}
- if strings.Contains(logs.String(),"NACK failed") || strings.Contains(logs.String(),"ACK failed"){t.Fatalf("settlement failed: %s",logs.String())}
+ if logs.settlementFailed.Load(){t.Fatal("settlement failed")}
  if kind=="kafka" {
   if got:=offset();got!=1{t.Fatalf("invalid offset was committed: %d",got)}
   replay,err:=brokerFactory(t,name+".worker").NewReader(ctx,event.Subscription{Topic:input});if err!=nil{t.Fatal(err)};defer replay.Close(context.Background())

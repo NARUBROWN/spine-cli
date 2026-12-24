@@ -67,3 +67,22 @@ func TestNetHTTPGenerationAndStaticSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestNetHTTPMiddlewareSelection(t *testing.T) {
+	imports := map[string]string{"s": spineImportPath, "n": nethttpPlatformPath, "other": "example.com/other"}
+	for expression, want := range map[string]string{
+		"s.New(s.WithHTTPAdapter(n.NewFactory(n.WithMiddleware(middleware))))":            "nethttp",
+		"s.New(n.Option(n.WithMiddleware(first,second), n.WithMiddleware(chain...)))":     "nethttp",
+		"s.New(n.Option(other.WithMiddleware(middleware)))":                               "unresolved",
+		"s.New(s.WithHTTPAdapter(n.NewFactory(n.WithMiddleware(middleware), unknown())))": "unresolved",
+		"s.New(n.Option(options...))":                                                     "unresolved",
+	} {
+		expr, err := parser.ParseExpr(expression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := adapterSelection(expr, imports); got != want {
+			t.Errorf("%s: got %s, want %s", expression, got, want)
+		}
+	}
+}
